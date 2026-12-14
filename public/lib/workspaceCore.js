@@ -1,6 +1,7 @@
 import { sanitizeForPeer, assertNoSecrets } from "./oaw-sly-sanitizer.js";
 import { compareContracts } from "./diffEngine.js";
 import { CONTRACT_PRESETS } from "./presets.js";
+import { signAuditReceipt } from "./cryptoReceipt.js";
 
 /**
  * Shared state store for SpecDrift Desk. Keeps raw credentials/PII strictly inside
@@ -21,6 +22,8 @@ export class SpecDriftWorkspace {
     this.lastAuditExport = null;
     this.diffReport = null;
     this.sanitization = null;
+    this.latestReceipt = null;
+    this.receiptGeneration = 0;
     this.listeners = new Set();
     this.loadPreset("broker-feed-drift", { notify: false });
   }
@@ -155,6 +158,8 @@ export class SpecDriftWorkspace {
 
   recompute({ notify = true, eventType = "recomputed" } = {}) {
     this.lastError = null;
+    this.receiptGeneration += 1;
+    this.latestReceipt = null;
     if (!this.baselineText.trim() && !this.candidateText.trim()) {
       this.diffReport = {
         format: "empty",
@@ -214,6 +219,70 @@ export class SpecDriftWorkspace {
       );
     }
     if (notify) this.emit(eventType);
+  }
+
+  getLatestReceipt() {
+    return this.latestReceipt;
+  }
+
+  async signCurrentAuditReceipt({ issuedAt, origin } = {}) {
+    if (this.lastError || !this.diffReport || this.diffReport.format === "empty") {
+      this.latestReceipt = null;
+      return null;
+    }
+
+    const generation = this.receiptGeneration;
+    const schemaAware = this.diffReport.format !== "webhook-payload";
+    const sanOptions = this._sanitizerOptions(schemaAware);
+
+    const safeDiffReport = sanitizeForPeer(
+      {
+        format: this.diffReport.format,
+        summary: this.diffReport.summary,
+        changes: (this.diffReport.changes || []).map((ch) => ({
+          id: ch.id,
+          severity: ch.severity,
+          category: ch.category,
+          endpoint: ch.endpoint,
+          jsonPath: ch.jsonPath,
+        })),
+      },
+      sanOptions
+    ).sanitized;
+
+    const safePresetId = sanitizeForPeer(String(this.activePresetId || "custom"), sanOptions).sanitized;
+    const safeSanitization = {
+      stats: this.sanitization?.stats || { totalRedacted: 0, uniqueSecrets: 0, byCategory: {} },
+      findings: (this.sanitization?.findings || []).map((f) => ({
+        id: f.id,
+        token: f.token,
+        category: f.category,
+        path: f.path,
+      })),
+    };
+
+    const resolvedOrigin =
+      typeof origin === "string" && origin
+        ? origin
+        : typeof location !== "undefined" && location.origin
+          ? location.origin
+          : "https://specdrift-desk.pages.dev";
+
+    const receipt = await signAuditReceipt({
+      diffReport: safeDiffReport,
+      sanitization: safeSanitization,
+      presetId: safePresetId,
+      origin: resolvedOrigin,
+      issuedAt,
+    });
+
+    if (generation !== this.receiptGeneration) {
+      return null;
+    }
+
+    this.latestReceipt = receipt;
+    this.emit("receipt_signed");
+    return receipt;
   }
 
   getActiveDiff({ includePaths = true } = {}) {
@@ -337,6 +406,17 @@ export class SpecDriftWorkspace {
     const { sanitized: cleanBundle } = sanitizeForPeer(rawBundle, sanOptions);
     assertNoSecrets(cleanBundle, sanOptions);
 
+    const cryptoReceipt =
+      this.latestReceipt || (await this.signCurrentAuditReceipt({ issuedAt: cleanBundle.generatedAt }));
+    if (cryptoReceipt?.payload) {
+      assertNoSecrets(cryptoReceipt.payload, sanOptions);
+    }
+
+    const outputBundle = {
+      ...cleanBundle,
+      cryptoReceipt,
+    };
+
     const mdLines = [
       `# SpecDrift Desk — Sanitized Contract Audit Bundle`,
       ``,
@@ -344,6 +424,11 @@ export class SpecDriftWorkspace {
       `- **Risk Score:** ${cleanBundle.summary.riskScore}/100 (${cleanBundle.summary.riskGrade})`,
       `- **Changes:** ${cleanBundle.summary.breakingCount} BREAKING · ${cleanBundle.summary.highRiskCount} HIGH_RISK · ${cleanBundle.summary.compatibleCount} COMPATIBLE`,
       `- **Privacy Shield (\`sly_data\`):** ${this.sanitization.stats.totalRedacted} secret/PII token(s) scrubbed locally`,
+      ...(cryptoReceipt
+        ? [
+            `- **Crypto Receipt:** \`${cryptoReceipt.algorithm}\` · Payload SHA-256 \`${cryptoReceipt.payloadSha256}\` · Key Fingerprint \`${cryptoReceipt.keyFingerprint}\``,
+          ]
+        : []),
       ``,
       `## Migration Checklist`,
       ...(cleanBundle.migrationChecklist.length
@@ -356,7 +441,7 @@ export class SpecDriftWorkspace {
       mdLines.push(``, `## Regression Tests`, ``, "```js", cleanBundle.regressionTests, "```");
     }
     const markdown = mdLines.join("\n");
-    const jsonText = JSON.stringify(cleanBundle, null, 2);
+    const jsonText = JSON.stringify(outputBundle, null, 2);
     const sha256 = await sha256Hex(jsonText);
 
     this.lastAuditExport = {
@@ -365,6 +450,7 @@ export class SpecDriftWorkspace {
       generatedAt: cleanBundle.generatedAt,
       redactedCount: this.sanitization.stats.totalRedacted,
       bytes: jsonText.length,
+      receiptSha256: cryptoReceipt?.payloadSha256 || null,
     };
 
     // Trigger browser download when running interactively
@@ -386,6 +472,7 @@ export class SpecDriftWorkspace {
       summary: cleanBundle.summary,
       jsonBytes: jsonText.length,
       markdownBytes: markdown.length,
+      cryptoReceipt,
       sly_data: {
         audit_bundle_digest: sha256,
       },

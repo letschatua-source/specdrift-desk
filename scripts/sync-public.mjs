@@ -22,6 +22,10 @@ const COPIES = [
     path.join(ROOT, "src", "lib", "workspaceCore.js"),
     path.join(DEST_DIR, "workspaceCore.js"),
   ],
+  [
+    path.join(ROOT, "src", "lib", "cryptoReceipt.js"),
+    path.join(DEST_DIR, "cryptoReceipt.js"),
+  ],
 ];
 
 await mkdir(DEST_DIR, { recursive: true });

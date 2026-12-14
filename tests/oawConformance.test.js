@@ -423,6 +423,7 @@ test("public/lib mirrors match canonical source files byte-for-byte", async () =
     ["src/lib/diffEngine.js", "public/lib/diffEngine.js"],
     ["src/lib/presets.js", "public/lib/presets.js"],
     ["src/lib/workspaceCore.js", "public/lib/workspaceCore.js"],
+    ["src/lib/cryptoReceipt.js", "public/lib/cryptoReceipt.js"],
   ];
   for (const [srcRel, dstRel] of pairs) {
     const [src, dst] = await Promise.all([

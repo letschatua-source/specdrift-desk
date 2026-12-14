@@ -1,5 +1,6 @@
 import "./styles.css";
 import { getWorkspace } from "./lib/workspaceCore.js";
+import { verifyAuditReceipt, tamperReceiptOneByte } from "./lib/cryptoReceipt.js";
 import { assertNoSecrets, sanitizeForPeer } from "../packages/oaw-sly-sanitizer/index.js";
 
 const PEER_CATALOG = {
@@ -41,6 +42,42 @@ const traceLog = [];
 let runtimeEngine = null;
 let runtimeUiModule = null;
 let activeTab = "diff";
+let displayedReceipt = null;
+let lastVerification = null;
+let lastTamperInfo = null;
+let isSigningReceipt = false;
+let receiptSignRequestId = 0;
+let receiptVerifyRequestId = 0;
+let sessionKeyFingerprint = null;
+let specsTraceTimer = null;
+let traceTotal = 0;
+
+function captureSessionKeyFingerprint(receipt) {
+  const fp = receipt?.keyFingerprint;
+  if (!sessionKeyFingerprint && typeof fp === "string" && fp.length > 0) {
+    sessionKeyFingerprint = fp;
+  }
+}
+
+function getReceiptVerifyOptions() {
+  const expectedKeyFingerprint =
+    sessionKeyFingerprint || workspace.getLatestReceipt()?.keyFingerprint || "";
+  return expectedKeyFingerprint ? { expectedKeyFingerprint } : {};
+}
+
+async function verifyDisplayedReceipt(snapshot, { extraGuard = null } = {}) {
+  const verifyReqId = ++receiptVerifyRequestId;
+  const ver = await verifyAuditReceipt(snapshot, getReceiptVerifyOptions());
+  if (displayedReceipt !== snapshot || verifyReqId !== receiptVerifyRequestId) {
+    return null;
+  }
+  if (extraGuard && !extraGuard()) {
+    return null;
+  }
+  lastVerification = ver;
+  renderReceiptPanel();
+  return ver;
+}
 
 const els = {
   baselineEditor: document.querySelector("#baseline-editor"),
@@ -67,7 +104,104 @@ const els = {
   sampleQueryChips: document.querySelector("#sample-query-chips"),
   liveTraceList: document.querySelector("#live-trace-list"),
   llmDisclosure: document.querySelector("#llm-settings-disclosure"),
+  receiptStatusPill: document.querySelector("#receipt-status-pill"),
+  receiptVerifyBanner: document.querySelector("#receipt-verify-banner"),
+  receiptVerifyTitle: document.querySelector("#receipt-verify-title"),
+  receiptVerifyDetail: document.querySelector("#receipt-verify-detail"),
+  verifyReceiptBtn: document.querySelector("#verify-receipt-btn"),
+  tamperReceiptBtn: document.querySelector("#tamper-receipt-btn"),
+  restoreReceiptBtn: document.querySelector("#restore-receipt-btn"),
+  copyReceiptBtn: document.querySelector("#copy-receipt-btn"),
+  receiptAlgorithm: document.querySelector("#receipt-algorithm"),
+  receiptKeyFp: document.querySelector("#receipt-key-fp"),
+  receiptExpectedHash: document.querySelector("#receipt-expected-hash"),
+  receiptComputedHash: document.querySelector("#receipt-computed-hash"),
+  receiptSigPreview: document.querySelector("#receipt-sig-preview"),
+  receiptIssuedAt: document.querySelector("#receipt-issued-at"),
+  receiptTamperDiff: document.querySelector("#receipt-tamper-diff"),
+  receiptJsonPreview: document.querySelector("#receipt-json-preview"),
+  verdictHero: document.querySelector("#verdict-hero"),
+  verdictTitle: document.querySelector("#verdict-title"),
+  verdictSummary: document.querySelector("#verdict-summary"),
+  countTotal: document.querySelector("#count-total"),
+  riskBarFill: document.querySelector("#risk-bar-fill"),
+  contractsSection: document.querySelector("#contracts-section"),
+  toggleContractsBtn: document.querySelector("#toggle-contracts-btn"),
+  contractsCaret: document.querySelector("#contracts-caret"),
+  contractV1Summary: document.querySelector("#contract-v1-summary"),
+  contractV2Summary: document.querySelector("#contract-v2-summary"),
+  findingsCount: document.querySelector("#findings-count"),
+  tabCountDiff: document.querySelector("#tab-count-diff"),
+  tabCountVault: document.querySelector("#tab-count-vault"),
+  tabCountMigration: document.querySelector("#tab-count-migration"),
+  tabReceiptState: document.querySelector("#tab-receipt-state"),
+  traceCount: document.querySelector("#trace-count"),
+  traceLast: document.querySelector("#trace-last"),
 };
+
+const GRADE_COPY = {
+  BLOCK_RELEASE: "Release blocked",
+  CAUTION: "Review before release",
+  SAFE: "Safe to release",
+};
+const SEV_LABEL = { BREAKING: "Breaking", HIGH_RISK: "High risk", COMPATIBLE: "Compatible" };
+const RECEIPT_TAB_GLYPH = { verified: "✓", tampered: "✕", pending: "…", unsigned: "—" };
+// Short, scannable pill labels for the manifest's sample queries (full prompt kept in title + sent on click).
+const CHIP_LABELS = [
+  [/stripe.*webhook/i, "Stripe webhook"],
+  [/release risk grade|migration checklist/i, "Risk grade"],
+  [/ticksize/i, "Inspect tickSize"],
+  [/agent customs|shutdown clerk|peer/i, "Peer check"],
+  [/export/i, "Export bundle"],
+];
+
+function chipLabel(query) {
+  const text = String(query || "");
+  const hit = CHIP_LABELS.find(([re]) => re.test(text));
+  if (hit) return hit[1];
+  const words = text.replace(/[?.!]+$/, "").split(/\s+/);
+  return words.length > 4 ? `${words.slice(0, 4).join(" ")}…` : words.join(" ");
+}
+
+function setText(el, value) {
+  if (el) el.textContent = String(value);
+}
+
+function setContractsOpen(open) {
+  if (!els.contractsSection) return;
+  els.contractsSection.dataset.collapsed = String(!open);
+  els.toggleContractsBtn?.setAttribute("aria-expanded", String(open));
+  setText(els.contractsCaret, open ? "Collapse ▴" : "Edit ▾");
+}
+
+function contractLabel(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return { title: "", version: "", label: "empty" };
+  try {
+    const doc = JSON.parse(raw);
+    const title = typeof doc?.info?.title === "string" ? doc.info.title : "";
+    const version = typeof doc?.info?.version === "string" ? doc.info.version : "";
+    if (title || version) return { title, version, label: [title, version].filter(Boolean).join(" ") };
+    if (typeof doc?.event === "string") return { title: "", version: "", label: doc.event };
+    if (typeof doc?.type === "string") return { title: "", version: "", label: doc.type };
+  } catch {
+    /* non-JSON input: fall through to line count */
+  }
+  return { title: "", version: "", label: `${raw.split("\n").length} lines` };
+}
+
+function renderContractSummaries() {
+  const v1 = contractLabel(workspace.baselineText);
+  const v2 = contractLabel(workspace.candidateText);
+  setText(els.contractV1Summary, `v1 · ${v1.label}`);
+  const sameTitle = v1.title && v1.title === v2.title && v2.version;
+  setText(els.contractV2Summary, `v2 · ${sameTitle ? v2.version : v2.label}`);
+}
+
+function splitEndpoint(endpoint) {
+  const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(.*)$/i.exec(String(endpoint || ""));
+  return m ? { method: m[1].toUpperCase(), path: m[2] } : { method: "", path: String(endpoint || "") };
+}
 
 function esc(value) {
   return String(value ?? "")
@@ -82,11 +216,19 @@ function addTrace(kind, message, category = "tool") {
   const time = new Date().toISOString().slice(11, 19);
   traceLog.unshift({ time, kind, message, category });
   if (traceLog.length > 40) traceLog.length = 40;
+  traceTotal += 1;
   renderTrace();
+  if (els.traceLast) {
+    els.traceLast.classList.remove("flash");
+    void els.traceLast.offsetWidth;
+    els.traceLast.classList.add("flash");
+  }
 }
 
 function renderTrace() {
   if (!els.liveTraceList) return;
+  setText(els.traceCount, traceTotal);
+  setText(els.traceLast, traceLog.length ? `${traceLog[0].kind} — ${traceLog[0].message}` : "");
   if (!traceLog.length) {
     els.liveTraceList.innerHTML = `<div class="sd-trace-entry">Ready — edit specs, load a preset, or run an OAW agent turn.</div>`;
     return;
@@ -113,8 +255,14 @@ function renderWorkspace() {
 
   const stats = workspace.sanitization?.stats || { totalRedacted: 0, uniqueSecrets: 0, byCategory: {} };
   const secretCount = stats.uniqueSecrets;
-  els.privacyShieldText.textContent = `${secretCount} secret${secretCount === 1 ? "" : "s"} in local sly_data (${stats.totalRedacted} scrubbed)`;
+  els.privacyShieldText.textContent =
+    secretCount > 0
+      ? `0 secret bytes sent · ${secretCount} held locally`
+      : "0 secret bytes sent · nothing to redact";
+  els.privacyShieldBtn.title = `${secretCount} unique secret${secretCount === 1 ? "" : "s"} (${stats.totalRedacted} occurrence${stats.totalRedacted === 1 ? "" : "s"}) held in browser-local sly_data — click to inspect`;
   els.privacyShieldBtn.classList.toggle("has-secrets", secretCount > 0);
+  setText(els.tabCountVault, secretCount);
+  renderContractSummaries();
 
   if (workspace.lastError) {
     els.parseErrorBanner.hidden = false;
@@ -123,9 +271,16 @@ function renderWorkspace() {
     els.riskScoreVal.textContent = "--";
     els.riskGradeBadge.textContent = "INVALID";
     els.riskGradeBadge.className = "sd-grade-badge";
+    if (els.verdictHero) els.verdictHero.dataset.grade = "INVALID";
+    setText(els.verdictTitle, "Contract can’t be parsed");
+    setText(els.verdictSummary, "Fix the highlighted contract to compute a verdict");
+    if (els.riskBarFill) els.riskBarFill.style.width = "0%";
+    setContractsOpen(true);
     els.diffList.innerHTML = "";
     els.diffDetailCard.hidden = true;
+    setText(els.findingsCount, "No findings — contract parse error");
     renderRedactedPreview();
+    renderReceiptPanel();
     return;
   }
 
@@ -150,9 +305,175 @@ function renderWorkspace() {
   els.countCompatible.textContent = String(summary.compatibleCount);
   els.countEndpoints.textContent = String(summary.endpointCount);
 
+  const isEmpty = report.format === "empty";
+  if (els.verdictHero) els.verdictHero.dataset.grade = isEmpty ? "INVALID" : summary.riskGrade;
+  setText(
+    els.verdictTitle,
+    isEmpty ? "Add two contracts to compare" : GRADE_COPY[summary.riskGrade] || summary.riskGrade
+  );
+  setText(
+    els.verdictSummary,
+    isEmpty
+      ? "Paste a baseline (v1) and candidate (v2) contract, or pick a scenario"
+      : `${summary.breakingCount} breaking · ${summary.highRiskCount} high-risk change(s)`
+  );
+  if (els.riskBarFill) els.riskBarFill.style.width = `${Math.max(0, Math.min(100, Number(summary.riskScore) || 0))}%`;
+  setText(els.countTotal, report.changes.length);
+  setText(els.tabCountDiff, report.changes.length);
+  setText(els.tabCountMigration, report.migrationChecklist?.length || 0);
+  if (isEmpty) setContractsOpen(true);
+
   renderDiffList(report.changes);
   renderRedactedPreview();
   renderMigrationAndTests(report);
+  renderReceiptPanel();
+}
+
+function renderReceiptPanel() {
+  if (!els.receiptStatusPill || !els.receiptVerifyBanner) return;
+
+  const hasAuthentic = Boolean(workspace.getLatestReceipt());
+  const receipt = displayedReceipt;
+  const ver = lastVerification;
+
+  let stateClass = "unsigned";
+  if (isSigningReceipt) {
+    stateClass = "pending";
+    els.receiptStatusPill.textContent = "⏳ Signing Receipt…";
+    els.receiptVerifyTitle.textContent = "Signing audit receipt…";
+    els.receiptVerifyDetail.textContent =
+      "Generating browser-local ECDSA P-256 + SHA-256 signature over canonical secret-free audit payload.";
+  } else if (!receipt) {
+    stateClass = "unsigned";
+    els.receiptStatusPill.textContent = "— Unsigned";
+    els.receiptVerifyTitle.textContent = workspace.lastError
+      ? "Unsigned — Fix contract parse error"
+      : "Unsigned — Load or enter contracts";
+    els.receiptVerifyDetail.textContent = workspace.lastError
+      ? "Valid parsed baseline and candidate contracts are required before issuing a cryptographic receipt."
+      : "No active contract diff is loaded to sign.";
+  } else if (!ver) {
+    stateClass = "pending";
+    els.receiptStatusPill.textContent = "⏳ Verifying…";
+    els.receiptVerifyTitle.textContent = "Verifying signature…";
+    els.receiptVerifyDetail.textContent =
+      "Checking envelope metadata, SHA-256 digest, ECDSA P-256 signature, and pinned session key fingerprint.";
+  } else if (ver.valid) {
+    stateClass = "verified";
+    els.receiptStatusPill.textContent = "✓ ECDSA P-256 Signed";
+    els.receiptVerifyTitle.textContent = "Verified (ECDSA P-256 + SHA-256)";
+    els.receiptVerifyDetail.textContent = ver.reason;
+  } else {
+    stateClass = "tampered";
+    els.receiptStatusPill.textContent = "✕ Tamper Detected";
+    els.receiptVerifyTitle.textContent = lastTamperInfo
+      ? `Tamper Detected (1 byte modified at offset ${lastTamperInfo.byteOffset})`
+      : "Tamper Detected — Verification Failed";
+    els.receiptVerifyDetail.textContent =
+      ver.reason || "SHA-256 digest or ECDSA P-256 signature failed verification.";
+  }
+
+  els.receiptStatusPill.className = `sd-receipt-pill ${stateClass}`;
+  els.receiptVerifyBanner.className = `sd-receipt-banner ${stateClass}`;
+  if (els.tabReceiptState) {
+    els.tabReceiptState.textContent = RECEIPT_TAB_GLYPH[stateClass] || "";
+    els.tabReceiptState.className = `sd-tab-state ${stateClass}`;
+  }
+
+  els.verifyReceiptBtn.disabled = !receipt || isSigningReceipt;
+  els.tamperReceiptBtn.disabled = !hasAuthentic || isSigningReceipt;
+  els.copyReceiptBtn.disabled = !receipt || isSigningReceipt;
+  els.restoreReceiptBtn.hidden = !lastTamperInfo;
+  els.restoreReceiptBtn.disabled = !lastTamperInfo || !hasAuthentic || isSigningReceipt;
+
+  els.receiptAlgorithm.textContent =
+    receipt?.algorithm === "ECDSA-P256-SHA256" ? "ECDSA P-256 + SHA-256" : receipt?.algorithm || "ECDSA P-256 + SHA-256";
+  els.receiptKeyFp.textContent = receipt?.keyFingerprint || "--";
+  els.receiptExpectedHash.textContent = ver?.expectedSha256 || receipt?.payloadSha256 || "--";
+  els.receiptComputedHash.textContent = ver?.computedSha256 || "--";
+  els.receiptSigPreview.textContent = receipt?.signatureB64Url
+    ? `${receipt.signatureB64Url.slice(0, 24)}…${receipt.signatureB64Url.slice(-12)}`
+    : "--";
+  els.receiptIssuedAt.textContent = receipt?.issuedAt || "--";
+
+  if (lastTamperInfo) {
+    els.receiptTamperDiff.hidden = false;
+    els.receiptTamperDiff.innerHTML = `
+      <div class="sd-tamper-diff-head">
+        <strong>1-Byte Tamper Evidence</strong>
+        <span>Byte offset <code>${esc(lastTamperInfo.byteOffset)}</code> · <code>${esc(lastTamperInfo.originalByteHex)}</code> → <code>${esc(lastTamperInfo.mutatedByteHex)}</code></span>
+      </div>
+      <div class="sd-tamper-diff-rows">
+        <div class="sd-tamper-before"><span>Signed Original</span><code>${esc(lastTamperInfo.originalSnippet)}</code></div>
+        <div class="sd-tamper-after"><span>Tampered Payload</span><code>${esc(lastTamperInfo.mutatedSnippet)}</code></div>
+      </div>
+    `;
+  } else {
+    els.receiptTamperDiff.hidden = true;
+    els.receiptTamperDiff.innerHTML = "";
+  }
+
+  els.receiptJsonPreview.textContent = receipt
+    ? JSON.stringify(receipt, null, 2)
+    : "// No signed audit receipt available for the current workspace state.";
+}
+
+async function refreshCryptoReceipt({ traceSource = "recomputed" } = {}) {
+  const reqId = ++receiptSignRequestId;
+  if (workspace.lastError || !workspace.diffReport || workspace.diffReport.format === "empty") {
+    isSigningReceipt = false;
+    displayedReceipt = null;
+    lastVerification = null;
+    lastTamperInfo = null;
+    renderReceiptPanel();
+    return;
+  }
+
+  isSigningReceipt = true;
+  renderReceiptPanel();
+
+  try {
+    const receipt = await workspace.signCurrentAuditReceipt();
+    if (reqId !== receiptSignRequestId) return;
+    isSigningReceipt = false;
+    if (!receipt) {
+      displayedReceipt = null;
+      lastVerification = null;
+      lastTamperInfo = null;
+      renderReceiptPanel();
+      return;
+    }
+    captureSessionKeyFingerprint(receipt);
+    displayedReceipt = receipt;
+    lastTamperInfo = null;
+    lastVerification = null;
+    renderReceiptPanel();
+
+    const verification = await verifyDisplayedReceipt(receipt, {
+      extraGuard: () => reqId === receiptSignRequestId,
+    });
+    if (!verification) return;
+
+    const msg = `Signed ${receipt.payload.presetId} (${receipt.payloadSha256.slice(0, 12)}…) · key ${receipt.keyFingerprint.slice(0, 10)}…`;
+    if (traceSource === "specs_updated") {
+      clearTimeout(specsTraceTimer);
+      specsTraceTimer = setTimeout(() => {
+        if (workspace.getLatestReceipt()?.payloadSha256 === receipt.payloadSha256) {
+          addTrace("crypto_receipt_signed", msg, "sly");
+        }
+      }, 380);
+    } else {
+      addTrace("crypto_receipt_signed", msg, "sly");
+    }
+  } catch (err) {
+    if (reqId !== receiptSignRequestId) return;
+    isSigningReceipt = false;
+    displayedReceipt = null;
+    lastVerification = null;
+    lastTamperInfo = null;
+    renderReceiptPanel();
+    addTrace("crypto_receipt_error", err.message || String(err), "irreversible");
+  }
 }
 
 function renderDiffList(changes) {
@@ -167,8 +488,18 @@ function renderDiffList(changes) {
     );
   });
 
+  const total = changes.length;
+  setText(
+    els.findingsCount,
+    filtered.length === total
+      ? `Showing all ${total} finding${total === 1 ? "" : "s"}`
+      : `Showing ${filtered.length} of ${total} findings`
+  );
+
   if (!filtered.length) {
-    els.diffList.innerHTML = `<div class="sd-vault-item">No structural changes match the current filter.</div>`;
+    els.diffList.innerHTML = `<div class="sd-empty-row">${
+      total ? "No structural changes match the current filter." : "No structural changes between v1 and v2."
+    }</div>`;
     els.diffDetailCard.hidden = true;
     return;
   }
@@ -176,14 +507,17 @@ function renderDiffList(changes) {
   els.diffList.innerHTML = filtered
     .map((ch) => {
       const isActive = ch.jsonPath === workspace.highlightedJsonPath;
+      const shortMsg = String(ch.message || "").replace(/\s+at\s+\$\S.*$/, "") || ch.message;
+      const localPath = String(ch.jsonPath || "").replace(/^\$\.paths\['[^']+'\]/, "") || ch.jsonPath;
+      const ep = splitEndpoint(ch.endpoint);
       return `
-        <button type="button" class="sd-diff-row ${isActive ? "highlighted" : ""}" data-path="${esc(ch.jsonPath)}" data-ep="${esc(ch.endpoint)}">
-          <span class="sd-sev-tag ${esc(ch.severity)}">${esc(ch.severity)}</span>
+        <button type="button" class="sd-diff-row ${isActive ? "highlighted" : ""}" data-path="${esc(ch.jsonPath)}" data-ep="${esc(ch.endpoint)}" aria-pressed="${isActive}">
+          <span class="sd-sev-tag ${esc(ch.severity)}">${esc(SEV_LABEL[ch.severity] || ch.severity)}</span>
           <div class="sd-diff-main">
-            <div class="sd-diff-msg">${esc(ch.message)}</div>
-            <div class="sd-diff-path">${esc(ch.jsonPath)}</div>
+            <div class="sd-diff-msg">${esc(shortMsg)}</div>
+            <div class="sd-diff-path" title="${esc(ch.jsonPath)}">${esc(localPath)}</div>
           </div>
-          <span class="sd-diff-ep">${esc(ch.endpoint)}</span>
+          <span class="sd-diff-ep" title="${esc(ch.endpoint)}">${ep.method ? `<span class="sd-diff-method">${esc(ep.method)}</span>` : ""}${esc(ep.path)}</span>
         </button>`;
     })
     .join("");
@@ -198,20 +532,28 @@ function renderDiffList(changes) {
     });
   });
 
-  const selected =
-    filtered.find((c) => c.jsonPath === workspace.highlightedJsonPath) || filtered[0];
-  if (selected && workspace.highlightedJsonPath) {
+  const selected = workspace.highlightedJsonPath
+    ? filtered.find((c) => c.jsonPath === workspace.highlightedJsonPath)
+    : null;
+  if (selected) {
     els.diffDetailCard.hidden = false;
     els.diffDetailCard.innerHTML = `
-      <h4>${esc(selected.severity)} · ${esc(selected.category)}</h4>
-      <div><strong>Path:</strong> <code>${esc(selected.jsonPath)}</code></div>
-      <div class="sd-detail-grid">
-        <div><span>Before</span><code>${esc(JSON.stringify(selected.before))}</code></div>
-        <div><span>After</span><code>${esc(JSON.stringify(selected.after))}</code></div>
+      <div class="sd-detail-head">
+        <h4><span class="sd-sev-tag ${esc(selected.severity)}">${esc(SEV_LABEL[selected.severity] || selected.severity)}</span> · ${esc(selected.category)}</h4>
+        <button type="button" class="sd-detail-close" aria-label="Close finding details">×</button>
       </div>
-      <p style="margin:8px 0 4px"><strong>Consumer Impact:</strong> ${esc(selected.impact)}</p>
-      <p style="margin:0"><strong>Remediation:</strong> ${esc(selected.remediation)}</p>
+      <p class="sd-detail-path">${esc(selected.jsonPath)}</p>
+      <div class="sd-detail-grid">
+        <div><span>Before (v1)</span><code>${esc(JSON.stringify(selected.before))}</code></div>
+        <div><span>After (v2)</span><code>${esc(JSON.stringify(selected.after))}</code></div>
+      </div>
+      <p><strong>Consumer impact</strong>${esc(selected.impact)}</p>
+      <p><strong>Remediation</strong>${esc(selected.remediation)}</p>
     `;
+    els.diffDetailCard.querySelector(".sd-detail-close")?.addEventListener("click", () => {
+      workspace.highlightedJsonPath = null;
+      renderDiffList(workspace.diffReport?.changes || []);
+    });
     const activeRow = els.diffList.querySelector(".sd-diff-row.highlighted");
     activeRow?.scrollIntoView?.({ block: "nearest" });
   } else {
@@ -223,7 +565,7 @@ function renderRedactedPreview() {
   const san = workspace.sanitization;
   if (!san) return;
   const { totalRedacted, uniqueSecrets, byCategory } = san.stats;
-  els.vaultSummaryNote.textContent = `${totalRedacted} occurrence(s) (${uniqueSecrets} unique) held strictly in browser-local sly_data.`;
+  els.vaultSummaryNote.textContent = `${totalRedacted} occurrence(s) of ${uniqueSecrets} unique secret(s) held in browser-local sly_data.`;
   els.redactedPreviewCode.textContent = JSON.stringify(
     {
       baseline_for_peer: safeParseMaybe(san.sanitized?.baseline),
@@ -242,9 +584,11 @@ function renderRedactedPreview() {
     .slice(0, 60)
     .map(
       (f) => `
-      <div class="sd-vault-item">
-        <div><code>${esc(f.token)}</code> · <strong>${esc(f.category)}</strong></div>
-        <div style="color:var(--sd-muted);margin-top:2px">Path: <code>${esc(f.path)}</code> · Masked: <code>${esc(f.preview)}</code></div>
+      <div class="sd-vault-row">
+        <code class="sd-vault-token" title="${esc(f.token)}">${esc(f.token)}</code>
+        <span class="sd-vault-cat">${esc(f.category)}</span>
+        <code class="sd-vault-path" title="${esc(f.path)}">${esc(f.path)}</code>
+        <code class="sd-vault-mask">${esc(f.preview)}</code>
       </div>`
     )
     .join("");
@@ -416,7 +760,7 @@ function openPeerConsentModal(info) {
     if (stats.totalRedacted > 0) {
       const cats = Object.keys(stats.byCategory).join(", ");
       dialog.innerHTML = `
-        <h2 id="sd-consent-title" style="color:#fda4af">Egress blocked by oaw-sly-sanitizer</h2>
+        <h2 id="sd-consent-title" class="sd-modal-danger-title">Egress blocked by oaw-sly-sanitizer</h2>
         <div class="sd-error-banner" role="alert" style="margin:10px 0">
           Egress blocked by oaw-sly-sanitizer: raw secrets detected in outbound peer request (${stats.totalRedacted} item(s): ${esc(cats)}).
         </div>
@@ -448,7 +792,7 @@ function openPeerConsentModal(info) {
       <p>Your browser will fetch and run this peer's published Open Agentic Web network locally. Raw <code>sly_data</code> secrets never leave this tab.</p>
       <dl>
         <dt>Destination Origin</dt><dd>${esc(info.peerOrigin)}</dd>
-        <dt>Privacy Check</dt><dd>oaw-sly-sanitizer verified (0 secrets detected)</dd>
+        <dt>Privacy Check</dt><dd><span class="sd-ok">✓ oaw-sly-sanitizer verified (0 secrets detected)</span></dd>
         <dt>Estimated Budget</dt><dd>${esc(estTokens)}</dd>
       </dl>
       <div>
@@ -680,7 +1024,7 @@ async function bootOawRuntime() {
     els.sampleQueryChips.innerHTML = queries
       .map(
         (q) =>
-          `<button type="button" class="sd-chip" data-query="${esc(q)}">${esc(q.length > 54 ? q.slice(0, 52) + "…" : q)}</button>`
+          `<button type="button" class="sd-chip" data-query="${esc(q)}" title="${esc(q)}">${esc(chipLabel(q))}</button>`
       )
       .join("");
 
@@ -708,8 +1052,20 @@ async function bootOawRuntime() {
       els.llmDisclosure.open = false;
     }
     els.assistantStatus.textContent = needsKey
-      ? "OAW 0.3 ready — use ⚡ Local Demo Audit or add Otari / BYOK key below."
+      ? "No API key needed · 4 agents run inside this tab"
       : "Connected to live LLM router — multi-agent OAW network active.";
+    els.assistantStatus.classList.add("ready");
+    if (needsKey) {
+      // The runtime greeting asks for an API key; the zero-key local audit makes that
+      // misleading for first-time visitors, so rewrite only the setup sentence.
+      const greet = document.querySelector("#ns-msgs > .ns-msg.bot");
+      if (greet && /To start, /.test(greet.textContent || "")) {
+        greet.textContent = greet.textContent.replace(
+          /To start, [\s\S]*$/,
+          "No API key needed: press ⚡ Run local 4-agent audit (or a suggested prompt) to run all four agents inside this tab.\nFor free-form chat, connect a model in ⚙ Model settings."
+        );
+      }
+    }
     addTrace("oaw_boot", "4-agent Neuro SAN network + 7 site-actions mounted", "sly");
   } catch (err) {
     els.assistantStatus.textContent =
@@ -719,7 +1075,36 @@ async function bootOawRuntime() {
 }
 
 function wireUiEvents() {
-  workspace.subscribe(() => renderWorkspace());
+  workspace.subscribe(({ type }) => {
+    if (type === "highlight") {
+      renderWorkspace();
+      return;
+    }
+    if (type === "receipt_signed") {
+      captureSessionKeyFingerprint(workspace.getLatestReceipt());
+      return;
+    }
+    if (type === "exported") {
+      renderWorkspace();
+      const latest = workspace.getLatestReceipt();
+      if (latest) captureSessionKeyFingerprint(latest);
+      if (!lastTamperInfo && latest && displayedReceipt?.payloadSha256 !== latest.payloadSha256) {
+        displayedReceipt = latest;
+        lastVerification = null;
+        renderReceiptPanel();
+        void verifyDisplayedReceipt(latest, {
+          extraGuard: () => workspace.getLatestReceipt() === latest && !lastTamperInfo,
+        });
+      }
+      return;
+    }
+    receiptVerifyRequestId += 1;
+    lastTamperInfo = null;
+    displayedReceipt = null;
+    lastVerification = null;
+    renderWorkspace();
+    void refreshCryptoReceipt({ traceSource: type });
+  });
 
   els.baselineEditor.addEventListener("input", () => {
     workspace.setSpecs(els.baselineEditor.value, workspace.candidateText);
@@ -750,7 +1135,10 @@ function wireUiEvents() {
           arguments: {},
         },
       ]);
-      if (approved) workspace.clearWorkspace();
+      if (approved) {
+        workspace.clearWorkspace();
+        setContractsOpen(true);
+      }
     } catch (err) {
       addTrace("clear_workspace:refused", err.message, "irreversible");
     }
@@ -778,6 +1166,75 @@ function wireUiEvents() {
 
   els.privacyShieldBtn.addEventListener("click", () => switchTab("redacted"));
 
+  els.receiptStatusPill.addEventListener("click", () => switchTab("receipt"));
+
+  els.verifyReceiptBtn.addEventListener("click", async () => {
+    if (!displayedReceipt) return;
+    const snapshot = displayedReceipt;
+    lastVerification = null;
+    renderReceiptPanel();
+    const ver = await verifyDisplayedReceipt(snapshot);
+    if (!ver) return;
+    addTrace(
+      ver.valid ? "crypto_receipt_verified" : "crypto_receipt_verify_failed",
+      ver.valid
+        ? `ECDSA P-256 + SHA-256 verified (${snapshot.payloadSha256.slice(0, 12)}…)`
+        : ver.reason,
+      ver.valid ? "sly" : "irreversible"
+    );
+  });
+
+  els.tamperReceiptBtn.addEventListener("click", async () => {
+    const authentic = workspace.getLatestReceipt();
+    if (!authentic) return;
+    captureSessionKeyFingerprint(authentic);
+    const tampered = tamperReceiptOneByte(authentic);
+    const snapshot = tampered.tamperedReceipt;
+    displayedReceipt = snapshot;
+    lastTamperInfo = tampered;
+    lastVerification = null;
+    renderReceiptPanel();
+    const ver = await verifyDisplayedReceipt(snapshot, {
+      extraGuard: () => workspace.getLatestReceipt() === authentic,
+    });
+    if (!ver) return;
+    addTrace(
+      "crypto_receipt_tampered",
+      `1-byte flip at offset ${tampered.byteOffset} (${tampered.originalByteHex} -> ${tampered.mutatedByteHex}) · ${ver.valid ? "UNEXPECTED PASS" : "TAMPER DETECTED"}`,
+      "irreversible"
+    );
+  });
+
+  els.restoreReceiptBtn.addEventListener("click", async () => {
+    const authentic = workspace.getLatestReceipt();
+    if (!authentic) return;
+    captureSessionKeyFingerprint(authentic);
+    displayedReceipt = authentic;
+    lastTamperInfo = null;
+    lastVerification = null;
+    renderReceiptPanel();
+    const ver = await verifyDisplayedReceipt(authentic, {
+      extraGuard: () => workspace.getLatestReceipt() === authentic && lastTamperInfo === null,
+    });
+    if (!ver) return;
+    addTrace(
+      "crypto_receipt_restored",
+      `Restored authentic receipt & re-verified (${authentic.payloadSha256.slice(0, 12)}…)`,
+      "sly"
+    );
+  });
+
+  els.copyReceiptBtn.addEventListener("click", async () => {
+    if (!displayedReceipt) return;
+    const jsonText = JSON.stringify(displayedReceipt, null, 2);
+    try {
+      await navigator.clipboard.writeText(jsonText);
+      addTrace("copy_crypto_receipt", "Copied signed JSON audit receipt to clipboard", "tool");
+    } catch {
+      addTrace("copy_crypto_receipt", "Clipboard blocked; select JSON preview directly", "tool");
+    }
+  });
+
   document.querySelector("#open-llm-settings-btn").addEventListener("click", () => {
     if (els.llmDisclosure) {
       els.llmDisclosure.open = true;
@@ -799,6 +1256,14 @@ function wireUiEvents() {
       });
       renderDiffList(workspace.diffReport?.changes || []);
     });
+  });
+
+  document.querySelectorAll(".sd-tile").forEach((tile) => {
+    tile.addEventListener("click", () => switchTab("diff"));
+  });
+
+  els.toggleContractsBtn?.addEventListener("click", () => {
+    setContractsOpen(els.contractsSection?.dataset.collapsed === "true");
   });
 
   els.diffSearchInput.addEventListener("input", () => {
@@ -845,6 +1310,7 @@ function wireUiEvents() {
 
   document.querySelector("#clear-trace-btn").addEventListener("click", () => {
     traceLog.length = 0;
+    traceTotal = 0;
     renderTrace();
   });
 }
@@ -852,4 +1318,5 @@ function wireUiEvents() {
 wireUiEvents();
 renderWorkspace();
 renderTrace();
+void refreshCryptoReceipt({ traceSource: "initial" });
 void bootOawRuntime();

@@ -9,7 +9,7 @@
     "dev": "node scripts/sync-public.mjs && vite",
     "build": "node scripts/sync-public.mjs && vite build",
     "preview": "vite preview --port 4173",
-    "test": "node scripts/sync-public.mjs && node --test packages/oaw-sly-sanitizer/test/sanitizer.test.js tests/diffEngine.test.js tests/oawConformance.test.js"
+    "test": "node scripts/sync-public.mjs && node --test packages/oaw-sly-sanitizer/test/sanitizer.test.js tests/diffEngine.test.js tests/oawConformance.test.js tests/cryptoReceipt.test.js"
   },
   "devDependencies": {
     "vite": "^6.3.5"
