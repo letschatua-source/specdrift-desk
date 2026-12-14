@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SpecDrift Desk — Browser-Local OAW Contract Drift Auditor</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="specdrift-root" class="sd-shell">
+      <header class="sd-topbar">
+        <div class="sd-brand-group">
+          <div class="sd-logo" aria-hidden="true">Δ</div>
+          <div>
+            <div class="sd-title-row">
+              <h1>SpecDrift Desk</h1>
+              <span class="sd-pill sd-pill-oaw">OAW MVP 0.3</span>
+            </div>
+            <p class="sd-subtitle">Browser-local OpenAPI &amp; Webhook Contract Auditor</p>
+          </div>
+        </div>
+
+        <nav class="sd-presets" aria-label="Contract presets">
+          <button type="button" class="sd-preset-btn active" data-preset="broker-feed-drift">
+            Broker Feed Spec Drift
+          </button>
+          <button type="button" class="sd-preset-btn" data-preset="stripe-webhook-v2">
+            Stripe-Style Webhook Breaking Change
+          </button>
+          <button type="button" class="sd-preset-btn" data-preset="pii-token-leak-audit">
+            PII / Auth Token Leak Audit
+          </button>
+        </nav>
+
+        <div class="sd-topbar-actions">
+          <button
+            type="button"
+            id="privacy-shield-btn"
+            class="sd-shield-badge"
+            title="Inspect redacted secrets held strictly in browser-local sly_data"
+          >
+            <span class="sd-shield-icon" aria-hidden="true">🛡</span>
+            <span id="privacy-shield-text">0 secrets in local sly_data</span>
+          </button>
+          <button type="button" id="open-llm-settings-btn" class="sd-btn sd-btn-outline">
+            ⚙ LLM / BYOK &amp; Otari
+          </button>
+        </div>
+      </header>
+
+      <div class="sd-workspace-grid">
+        <main class="sd-workbench">
+          <section class="sd-editors" aria-label="Contract editors">
+            <div class="sd-editor-pane">
+              <div class="sd-pane-head">
+                <div class="sd-pane-title">
+                  <span class="sd-dot sd-dot-base"></span>
+                  <label for="baseline-editor">Baseline Contract (v1)</label>
+                </div>
+                <span id="detected-format-badge" class="sd-pill">OpenAPI 3.0</span>
+              </div>
+              <textarea
+                id="baseline-editor"
+                class="sd-code-editor"
+                spellcheck="false"
+                aria-label="Baseline OpenAPI or Webhook payload"
+              ></textarea>
+            </div>
+
+            <div class="sd-editor-pane">
+              <div class="sd-pane-head">
+                <div class="sd-pane-title">
+                  <span class="sd-dot sd-dot-cand"></span>
+                  <label for="candidate-editor">Candidate Contract (v2)</label>
+                </div>
+                <div class="sd-pane-actions">
+                  <button type="button" id="swap-specs-btn" class="sd-mini-btn" title="Swap baseline and candidate">
+                    ⇄ Swap
+                  </button>
+                  <button type="button" id="clear-workspace-btn" class="sd-mini-btn sd-mini-danger">
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <textarea
+                id="candidate-editor"
+                class="sd-code-editor"
+                spellcheck="false"
+                aria-label="Candidate OpenAPI or Webhook payload"
+              ></textarea>
+            </div>
+          </section>
+
+          <div id="parse-error-banner" class="sd-error-banner" hidden role="alert"></div>
+
+          <section class="sd-dashboard" aria-label="Structural diff and risk dashboard">
+            <div class="sd-risk-strip">
+              <div class="sd-risk-score-box">
+                <div class="sd-risk-label">Release Risk</div>
+                <div class="sd-risk-value-row">
+                  <span id="risk-score-val" class="sd-risk-score">0</span>
+                  <span class="sd-risk-denom">/100</span>
+                  <span id="risk-grade-badge" class="sd-grade-badge">SAFE</span>
+                </div>
+              </div>
+
+              <div class="sd-metrics-strip">
+                <div class="sd-metric">
+                  <span class="sd-metric-num sd-text-breaking" id="count-breaking">0</span>
+                  <span class="sd-metric-lbl">Breaking</span>
+                </div>
+                <div class="sd-metric">
+                  <span class="sd-metric-num sd-text-high" id="count-high-risk">0</span>
+                  <span class="sd-metric-lbl">High Risk</span>
+                </div>
+                <div class="sd-metric">
+                  <span class="sd-metric-num sd-text-compat" id="count-compatible">0</span>
+                  <span class="sd-metric-lbl">Compatible</span>
+                </div>
+                <div class="sd-metric">
+                  <span class="sd-metric-num" id="count-endpoints">0</span>
+                  <span class="sd-metric-lbl">Endpoints</span>
+                </div>
+              </div>
+
+              <div class="sd-dashboard-cta">
+                <button type="button" id="export-bundle-btn" class="sd-btn sd-btn-primary">
+                  Export Sanitized Audit Bundle
+                </button>
+              </div>
+            </div>
+
+            <div class="sd-tabs-bar" role="tablist" aria-label="Audit views">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                class="sd-tab active"
+                data-tab="diff"
+              >
+                Structural Diff
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                class="sd-tab"
+                data-tab="redacted"
+              >
+                Redacted Peer Preview
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                class="sd-tab"
+                data-tab="migration"
+              >
+                Migration &amp; Regression Tests
+              </button>
+            </div>
+
+            <div id="tab-panel-diff" class="sd-tab-panel active">
+              <div class="sd-filter-bar">
+                <div class="sd-filter-pills" role="group" aria-label="Severity filter">
+                  <button type="button" class="sd-filter-pill active" data-severity="ALL">All</button>
+                  <button type="button" class="sd-filter-pill" data-severity="BREAKING">Breaking</button>
+                  <button type="button" class="sd-filter-pill" data-severity="HIGH_RISK">High Risk</button>
+                  <button type="button" class="sd-filter-pill" data-severity="COMPATIBLE">Compatible</button>
+                </div>
+                <input
+                  type="search"
+                  id="diff-search-input"
+                  class="sd-search-input"
+                  placeholder="Filter JSONPath or endpoint..."
+                  aria-label="Filter diff findings"
+                />
+              </div>
+
+              <div id="diff-list" class="sd-diff-list"></div>
+              <div id="diff-detail-card" class="sd-detail-card" hidden></div>
+            </div>
+
+            <div id="tab-panel-redacted" class="sd-tab-panel" hidden>
+              <div class="sd-redaction-controls">
+                <div class="sd-redaction-summary">
+                  <strong>Browser-Local <code>sly_data</code> Vault</strong>
+                  <span id="vault-summary-note">All secrets &amp; PII are scrubbed before any LLM or OAW peer call.</span>
+                </div>
+                <form id="custom-rules-form" class="sd-rules-form">
+                  <input
+                    type="text"
+                    id="extra-keys-input"
+                    placeholder="Extra JSON keys (comma-separated, e.g. tenant_secret, pin)"
+                    aria-label="Extra sensitive JSON field names"
+                  />
+                  <input
+                    type="text"
+                    id="extra-patterns-input"
+                    placeholder="Extra regex pattern (e.g. INTERNAL-\\d{6})"
+                    aria-label="Extra regex redaction patterns"
+                  />
+                  <button type="submit" class="sd-btn sd-btn-outline">Apply Rules</button>
+                </form>
+              </div>
+              <div class="sd-redacted-grid">
+                <div class="sd-redacted-col">
+                  <h3>Sanitized Baseline + Candidate Peer View</h3>
+                  <pre id="redacted-preview-code" class="sd-pre-box"></pre>
+                </div>
+                <div class="sd-redacted-col">
+                  <h3>Redaction Findings (Held Locally Only)</h3>
+                  <div id="vault-findings-list" class="sd-vault-list"></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="tab-panel-migration" class="sd-tab-panel" hidden>
+              <div class="sd-migration-grid">
+                <div class="sd-migration-col">
+                  <h3>Prioritized Migration Checklist</h3>
+                  <div id="migration-checklist" class="sd-checklist"></div>
+                </div>
+                <div class="sd-migration-col">
+                  <div class="sd-code-head">
+                    <h3>Generated Vitest / Jest Regression Suite</h3>
+                    <button type="button" id="copy-tests-btn" class="sd-mini-btn">Copy Suite</button>
+                  </div>
+                  <pre id="regression-tests-code" class="sd-pre-box"></pre>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <aside class="sd-agent-rail" aria-label="Open Agentic Web Multi-Agent Assistant">
+          <div class="sd-rail-top">
+            <div class="sd-rail-heading">
+              <div>
+                <h2>OAW 4-Agent Assistant</h2>
+                <p id="assistant-status" class="sd-assistant-status" role="status">
+                  Booting browser-local Neuro SAN runtime…
+                </p>
+              </div>
+              <button
+                type="button"
+                id="run-local-demo-btn"
+                class="sd-btn sd-btn-accent"
+                title="Run deterministic 4-agent local audit + CRUSE widgets without an API key"
+              >
+                ⚡ Local Demo Audit
+              </button>
+            </div>
+
+            <div class="sd-peer-bar">
+              <span class="sd-peer-lbl">Peers (Consent-Gated):</span>
+              <button
+                type="button"
+                class="sd-mini-btn sd-peer-btn"
+                data-peer="shutdown_clerk"
+              >
+                Ask Shutdown Clerk
+              </button>
+              <button
+                type="button"
+                class="sd-mini-btn sd-peer-btn"
+                data-peer="agent_customs"
+              >
+                Ask Agent Customs
+              </button>
+            </div>
+
+            <div id="sample-query-chips" class="sd-chips"></div>
+          </div>
+
+          <div id="agent-app" class="sd-ns-mount">
+            <div data-ns-slot="header"></div>
+            <div class="sd-ns-panels">
+              <div data-ns-slot="chat"></div>
+              <div data-ns-slot="agents"></div>
+            </div>
+            <details class="sd-settings-disclosure" id="llm-settings-disclosure">
+              <summary>⚙ AI Model Settings (Otari OAuth, BYOK, Gemini, OpenRouter, Ollama)</summary>
+              <div data-ns-slot="settings"></div>
+            </details>
+          </div>
+
+          <section class="sd-action-trace" aria-label="Live tool and website action trace">
+            <div class="sd-trace-head">
+              <h3>Live Tool &amp; <code>website_*</code> Action Trace</h3>
+              <button type="button" id="clear-trace-btn" class="sd-mini-btn">Clear Log</button>
+            </div>
+            <div id="live-trace-list" class="sd-trace-list"></div>
+          </section>
+        </aside>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

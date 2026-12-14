@@ -1,0 +1,17 @@
+{
+  "name": "specdrift-desk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser-local Open Agentic Web (MVP Profile 0.3) API & Webhook Contract Drift Auditor with sly_data secret isolation",
+  "scripts": {
+    "sync:public": "node scripts/sync-public.mjs",
+    "dev": "node scripts/sync-public.mjs && vite",
+    "build": "node scripts/sync-public.mjs && vite build",
+    "preview": "vite preview --port 4173",
+    "test": "node scripts/sync-public.mjs && node --test packages/oaw-sly-sanitizer/test/sanitizer.test.js tests/diffEngine.test.js tests/oawConformance.test.js"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  }
+}

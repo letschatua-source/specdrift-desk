@@ -1,0 +1,7 @@
+{
+  "protocol": "nsdeploy-agent-mcp/v1",
+  "network": "specdrift",
+  "front_man": "drift_orchestrator",
+  "available": false,
+  "reason": "This is a static bundle; peer contract diffing is exposed through the cross-origin action bridge."
+}

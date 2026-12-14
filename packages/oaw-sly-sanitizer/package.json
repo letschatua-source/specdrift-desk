@@ -1,0 +1,22 @@
+{
+  "name": "oaw-sly-sanitizer",
+  "version": "0.1.0",
+  "description": "Zero-dependency browser & Node secret/PII sanitizer and local sly_data vault for Open Agentic Web (OAW) apps.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "test": "node --test test/sanitizer.test.js"
+  },
+  "keywords": [
+    "open-agentic-web",
+    "oaw",
+    "neuro-san",
+    "sly_data",
+    "pii-redaction",
+    "security"
+  ],
+  "license": "Apache-2.0"
+}

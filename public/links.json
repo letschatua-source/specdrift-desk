@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "networks": {
+    "specdrift": {
+      "shutdown_clerk": "https://shutdown-clerk.pages.dev/shutdown_clerk",
+      "agent_customs": "https://montbaga.github.io/agent-customs/agent_customs"
+    }
+  }
+}

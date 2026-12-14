@@ -1,0 +1,125 @@
+{
+  "brand": "SpecDrift Desk Assistant",
+  "networks": [
+    {
+      "name": "specdrift",
+      "front_man": "drift_orchestrator",
+      "hocon": "./specdrift.network.json",
+      "description": "Audit OpenAPI 3.x and webhook contract drift in your browser while keeping secrets and PII strictly inside local sly_data.",
+      "tags": [
+        "agentified-website",
+        "api-drift",
+        "contract-testing",
+        "security"
+      ],
+      "sample_queries": [
+        "Load the Stripe-style webhook scenario and list every breaking change.",
+        "What is the release risk grade and migration checklist for the active contract diff?",
+        "Highlight the tickSize type change and check how many secrets are held in sly_data.",
+        "Ask Agent Customs or Shutdown Clerk to review our sanitized contract summary.",
+        "Export a sanitized audit bundle for the active contract drift."
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1",
+    "mock_router": "browser://mock",
+    "supported_providers": [
+      {
+        "name": "Mozilla Otari",
+        "base_url": "https://api.otari.ai/api/v1",
+        "default_model": "alibaba/qwen3.8-flash",
+        "oauth": true
+      },
+      {
+        "name": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "google/gemma-4-31b-it:free",
+        "oauth": true
+      },
+      {
+        "name": "Google AI Studio",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "default_model": "models/gemini-3.8-flash"
+      },
+      {
+        "name": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4.1-mini"
+      },
+      {
+        "name": "Ollama (Local)",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "default_model": "gemma4:e4b"
+      },
+      {
+        "name": "Browser Deterministic Demo",
+        "base_url": "browser://mock",
+        "default_model": "specdrift-local-deterministic",
+        "requires_key": false
+      }
+    ]
+  },
+  "allowed_peers": [
+    "https://shutdown-clerk.pages.dev",
+    "https://montbaga.github.io"
+  ],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "note": "Deny-by-default sly_data isolation; contacts only allowed_peers after explicit visitor consent."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "specdrift",
+    "front_man": "drift_orchestrator",
+    "available": false,
+    "reason": "This is a static bundle; peer contract diffing is exposed through the cross-origin action bridge."
+  },
+  "theme": {
+    "primary": "#4f46e5"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "specdrift",
+        "front_man": "drift_orchestrator",
+        "aliases": [
+          "specdrift",
+          "drift_orchestrator"
+        ],
+        "url": "specdrift"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": true,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "get_active_diff",
+      "list_endpoints",
+      "highlight_breaking_change",
+      "load_sample_pair",
+      "apply_redaction_rules",
+      "export_sanitized_audit_bundle",
+      "clear_workspace",
+      "diff_api_contract"
+    ]
+  }
+}

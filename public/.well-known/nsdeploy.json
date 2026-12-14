@@ -1,0 +1,18 @@
+{
+  "protocol": "nsdeploy-link/v1",
+  "exports": [
+    {
+      "network": "specdrift",
+      "front_man": "drift_orchestrator",
+      "aliases": [
+        "specdrift",
+        "drift_orchestrator"
+      ],
+      "url": "specdrift"
+    }
+  ],
+  "imports": [],
+  "link_updates": {
+    "mode": "browser-local"
+  }
+}
